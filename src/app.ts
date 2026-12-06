@@ -7,7 +7,7 @@ import helmet from 'helmet'
 import pino, { type DestinationStream, type Logger } from 'pino'
 import { pinoHttp } from 'pino-http'
 import type { RetailDatabase } from './db/database.js'
-import { ApiError } from './http/api-error.js'
+import { ApiError, PriceChangedError } from './http/api-error.js'
 import { createAuthRouter } from './http/auth.js'
 import { createOverviewRouter } from './http/overview.js'
 import { createProductsRouter } from './http/products.js'
@@ -95,6 +95,10 @@ function createErrorHandler(): ErrorRequestHandler {
       },
       'Request failed',
     )
+    if (error instanceof PriceChangedError) {
+      response.status(status).json({ code, quote: error.quote })
+      return
+    }
     response.status(status).json({
       error: { code, message, requestId: String(request.id), traceId: request.traceId },
     })

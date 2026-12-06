@@ -19,6 +19,7 @@ export const quoteSchema = z.object({
 export const checkoutSchema = z.object({
   items: saleItemsSchema,
   discountBasisPoints: z.number().int().min(0).max(10_000).default(0),
+  quotedTotalMinor: z.number().int().nonnegative().optional(),
   tenders: z
     .array(
       z.object({

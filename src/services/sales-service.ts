@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DemoUser, RetailDatabase } from '../db/database.js'
 import { calculatePrice } from '../domain/pricing.js'
-import { ApiError, requireValue } from '../http/api-error.js'
+import { ApiError, PriceChangedError, requireValue } from '../http/api-error.js'
 import { recordAuditEvent } from '../http/audit.js'
 import { idempotencyKeySchema, maximumDiscountByRole, type CheckoutInput } from '../sales-schema.js'
 
@@ -263,6 +263,9 @@ async function persistSale(input: {
     products,
     discountBasisPoints: body.discountBasisPoints,
   })
+  if (body.quotedTotalMinor !== undefined && body.quotedTotalMinor !== price.totalMinor) {
+    throw new PriceChangedError(price)
+  }
   const tenderTotal = body.tenders.reduce((sum, tender) => sum + tender.amountMinor, 0)
   if (tenderTotal !== price.totalMinor) {
     throw new ApiError(400, 'TENDER_TOTAL_MISMATCH', 'Tender amounts must equal the server-calculated total')

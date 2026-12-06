@@ -521,7 +521,17 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "Idempotency or stock conflict, or PRICE_CHANGED with the revised server quote. A price change records no sale.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    { "$ref": "#/components/schemas/ApiError" },
+                    { "$ref": "#/components/schemas/PriceChangedResponse" }
+                  ]
+                }
+              }
+            }
           }
         }
       }
@@ -972,6 +982,11 @@
             "maximum": 10000,
             "default": 0
           },
+          "quotedTotalMinor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Total displayed to the cashier in USD minor units. When provided, must match the current server total before any writes."
+          },
           "tenders": {
             "type": "array",
             "minItems": 1,
@@ -1065,6 +1080,14 @@
             "type": "integer",
             "minimum": 0
           }
+        }
+      },
+      "PriceChangedResponse": {
+        "type": "object",
+        "required": ["code", "quote"],
+        "properties": {
+          "code": { "const": "PRICE_CHANGED" },
+          "quote": { "$ref": "#/components/schemas/PriceQuote" }
         }
       },
       "PriceQuote": {

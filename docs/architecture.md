@@ -138,7 +138,10 @@ This repository has no rendered screens. It supports the frontend through the HT
 
 Precondition: a synthetic cashier or elevated store role has a valid local
 session, and the catalog is available. The UI builds a cart and preview; the
-API recalculates the total from stored prices and demo tax settings.
+API recalculates the total from stored prices and demo tax settings. When the
+optional `quotedTotalMinor` differs, the API returns `409 PRICE_CHANGED` with its
+revised quote before any sale, tender, inventory, or idempotency write. The
+cashier reviews it and submits again with the updated total and a new key.
 
 ```mermaid
 sequenceDiagram
@@ -292,6 +295,7 @@ The two Git repositories remain separate. Each owns one maintained README and th
 | -------------------------------- | ----------------------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Repository-local architecture    | Guide available in this checkout and linked from README           | docs/architecture.md; README.md    | Documented and validated                                      | File, link, and diagram checks         | Keep documentation consistent with source changes                                                                                                                                        |
 | Return disposition | Damaged units stay out of sellable stock and the last unit can be returned once | src/services/returns-service.ts; src/db/migrations/002_return_disposition.sql | Implemented | return-disposition.test.ts; database.test.ts | Physical handling remains a supervisor responsibility |
+| Checkout price review | A stale displayed total receives a revised quote and leaves no sale records | src/services/sales-service.ts; openapi.json | Implemented | checkout-return.edge.test.ts | A quote can become stale again before confirmation |
 | API composition and domain state | Preserve existing workflows and failure states                    | src/server.ts and source map       | Implemented; application verification limits are listed below | Current source and existing app design | Demo-role login is disabled by NODE_ENV=production. Production identity, store isolation, recovery, and hosting remain open. The baseline has formatting and Windows path-test failures. |
 | Public deployment                | Verified identity, data durability, recovery, and hosted behavior | Existing deployment/API boundaries | Needs separate hardening/verification                         | No new hosted evidence                 | Local checks do not establish production readiness                                                                                                                                       |
 

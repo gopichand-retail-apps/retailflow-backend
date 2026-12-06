@@ -260,4 +260,48 @@ describe('RetailFlow checkout and return transaction edges', () => {
     expect(sales.rows).toHaveLength(0)
     expect(product.body.products[0].stockQuantity).toBe(18)
   })
+
+  it('rejects a stale checkout quote without any writes and accepts a separately confirmed quote', async () => {
+    const { agent } = await signIn('cashier')
+    const payload = checkoutBody()
+    const original = await agent.post('/api/sales/quote').send({ items: payload.items }).expect(200)
+    const quotedTotalMinor = original.body.quote.totalMinor as number
+    await database.query('UPDATE products SET unit_price_minor = $1 WHERE id = $2', [2000, payload.items[0].productId])
+    const revised = await agent.post('/api/sales/quote').send({ items: payload.items }).expect(200)
+    const result = await agent
+      .post('/api/sales')
+      .set('Idempotency-Key', randomUUID())
+      .send({ ...payload, quotedTotalMinor })
+      .expect(409)
+    expect(result.body).toEqual({ code: 'PRICE_CHANGED', quote: revised.body.quote })
+    for (const table of ['sales', 'sale_lines', 'tenders', 'inventory_movements']) {
+      expect((await database.query(`SELECT id FROM ${table}`)).rows).toHaveLength(0)
+    }
+    expect((await database.query("SELECT id FROM audit_events WHERE event_name = 'sale.completed'")).rows).toHaveLength(
+      0,
+    )
+    const catalog = await agent.get('/api/products?q=Daybreak').expect(200)
+    expect(catalog.body.products[0].stockQuantity).toBe(18)
+
+    const newTotal = revised.body.quote.totalMinor as number
+    const confirmed = await agent
+      .post('/api/sales')
+      .set('Idempotency-Key', randomUUID())
+      .send({ items: payload.items, quotedTotalMinor: newTotal, tenders: [{ kind: 'cash', amountMinor: newTotal }] })
+      .expect(201)
+    expect(confirmed.body.sale.totalMinor).toBe(newTotal)
+  })
+
+  it.each([1992, undefined])(
+    'records a sale with an unchanged or omitted quoted total (%s)',
+    async (quotedTotalMinor) => {
+      const { agent } = await signIn('cashier')
+      const result = await agent
+        .post('/api/sales')
+        .set('Idempotency-Key', randomUUID())
+        .send({ ...checkoutBody(), quotedTotalMinor })
+        .expect(201)
+      expect(result.body.sale.totalMinor).toBe(1992)
+    },
+  )
 })
