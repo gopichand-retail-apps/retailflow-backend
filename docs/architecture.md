@@ -248,7 +248,7 @@ implemented.
 
 ## 8. Security, privacy, and egress
 
-Current release limitation: **Demo-role login is disabled by NODE_ENV=production. Production identity, store isolation, recovery, and hosting remain open. The baseline has formatting and Windows path-test failures.**
+Demo-role login is disabled by `NODE_ENV=production`. Production identity, broader store isolation verification, recovery, and hosting remain open.
 
 Only the local simulator controls in the current source are implemented. CORS, a role label, and mode selection do not provide a new production identity boundary.
 
@@ -286,7 +286,7 @@ CI configuration is listed in section 3. Run the configured checks before mergin
 - **Layered API:** Express middleware establishes request/security context; versioned routes validate request and role; domain services own pricing, checkout, inventory, and returns; database helpers own parameterized PGlite queries and transactions.
 - **Server-authoritative commands:** the browser may preview a basket, but the API recalculates prices/tax, validates inventory and role, and persists the resulting sale/return. DTOs are the client contract; UI state is not trusted.
 - **Transactional state changes:** checkout, returns, inventory adjustments, and audit records commit or roll back together. Return quantities derive from original sale lines; stock cannot become negative.
-- **Idempotent recovery:** checkout/return retries use stable idempotency keys. Offline cash drafts are validated browser-local intents, never completed sales until acknowledged by the API. A stored key replays only for the store and operator that created it, and a return key only for its own sale; every other caller receives `409 IDEMPOTENCY_CONFLICT` and no stored result.
+- **Idempotent recovery:** checkout and return retries use stable idempotency keys. Cash drafts stay pending until the API acknowledges them. A stored key replays for its original store, operator and payload. A return must also match the sale. A rejected key produces `409 IDEMPOTENCY_CONFLICT` or `404 SALE_NOT_FOUND` for an inaccessible sale.
 - **Session boundary:** synthetic role sessions are server-issued and local-only; authorization is enforced per request. Role discovery/login is disabled in production, and no external identity provider is configured.
 
 Failure paths are part of the workflows above: stale/invalid input and denied roles do not persist a sale; a transaction failure rolls back linked records; a stock/return conflict leaves the sale and inventory unchanged; API outages keep offline cash drafts pending for retry with the original idempotency key.
@@ -302,7 +302,7 @@ The two Git repositories remain separate. Each owns one maintained README and th
 | Checkout price review | A stale displayed total receives a revised quote and leaves no sale records | src/services/sales-service.ts; openapi.json | Implemented | checkout-return.edge.test.ts | A quote can become stale again before confirmation |
 | Replay-refusal audit | Each refusal writes one correlated event with a truncated key digest | src/http/audit.ts; src/app.ts | Implemented | replay-ownership.test.ts | Audit storage failure is logged and the refusal response is preserved |
 | Host allowlist | Unapproved hosts get a no-store 421 before routing | src/http/allowed-hosts.ts; src/app.ts | Implemented | allowed-hosts.test.ts | Explicit host configuration is needed for an approved reverse proxy hostname |
-| API composition and domain state | Preserve existing workflows and failure states                    | src/server.ts and source map       | Implemented; application verification limits are listed below | Current source and existing app design | Demo-role login is disabled by NODE_ENV=production. Production identity, store isolation, recovery, and hosting remain open. The baseline has formatting and Windows path-test failures. |
+| API composition and domain state | Preserve existing workflows and failure states                    | src/server.ts and source map       | Implemented; application verification limits are listed below | Current source and existing app design | Demo-role login is disabled by NODE_ENV=production. Production identity, broader store isolation verification, recovery, and hosting remain open. |
 | Public deployment                | Verified identity, data durability, recovery, and hosted behavior | Existing deployment/API boundaries | Needs separate hardening/verification                         | No new hosted evidence                 | Local checks do not establish production readiness                                                                                                                                       |
 
 ## 13. Dated verification and limitations
@@ -312,7 +312,7 @@ Last documentation review: **2026-11-09**. The checks below distinguish document
 - Repository-local guide, README link, source-path references, section/contents anchors, and Mermaid syntax: passed documentation validation.
 - New application tests/builds, coverage, dependency audits, browser/device accessibility/performance, hosted CI, and Vercel deployment: **not rerun for the documentation updates**.
 - Frontend production builds passed on 2026-11-09 with Node 24.15.0. Build success does not establish that all application quality gates pass.
-- Outstanding baseline limit: Demo-role login is disabled by NODE_ENV=production. Production identity, store isolation, recovery, and hosting remain open. The baseline has formatting and Windows path-test failures.
+- The API remains a local synthetic-data service with simulated tender and refunds.
 
 The baseline results below record earlier validation. Re-run the listed commands against the current revision before release.
 

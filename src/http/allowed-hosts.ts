@@ -20,12 +20,10 @@ export function allowHosts(setting = process.env.RETAILFLOW_ALLOWED_HOSTS): Requ
 
   return (request, response, next) => {
     const hosts = request.headersDistinct.host
-    const authority = hosts?.length === 1 ? authorityPattern.exec(hosts[0]) : null
-    if (
-      authority &&
-      allowed.has(authority[1].toLowerCase()) &&
-      (authority[2] === undefined || Number(authority[2]) <= 65535)
-    ) {
+    const authority = hosts?.length === 1 ? authorityPattern.exec(hosts[0] ?? '') : null
+    const hostname = authority?.[1]
+    const port = authority?.[2]
+    if (hostname && allowed.has(hostname.toLowerCase()) && (port === undefined || Number(port) <= 65535)) {
       next()
       return
     }

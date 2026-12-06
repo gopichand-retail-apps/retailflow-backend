@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -75,8 +76,9 @@ describe('backend server startup', () => {
 
     await import('./server.js')
 
-    expect(mocks.mkdir).toHaveBeenCalledWith(expect.stringContaining('/.local/postgres'), { recursive: true })
-    expect(mocks.createDatabase).toHaveBeenCalledWith(expect.stringContaining('/.local/postgres'))
+    const expectedStorage = resolve('.local', 'postgres')
+    expect(mocks.mkdir).toHaveBeenCalledWith(expectedStorage, { recursive: true })
+    expect(mocks.createDatabase).toHaveBeenCalledWith(expectedStorage)
     expect(database.initialize).toHaveBeenCalledOnce()
     expect(mocks.createApp).toHaveBeenCalledWith(
       expect.objectContaining({

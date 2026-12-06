@@ -37,10 +37,14 @@ describe('return disposition', () => {
       .set('Idempotency-Key', randomUUID())
       .send({ items, tenders: [{ kind: 'cash', amountMinor: body.quote.totalMinor }] })
       .expect(201)
-    return result.sale as { id: string; lines: Array<{ id: string; productId: string }> }
+    return {
+      id: result.sale.id as string,
+      firstLineId: result.sale.lines[0].id as string,
+      lines: result.sale.lines as Array<{ id: string; productId: string }>,
+    }
   }
 
-  function postReturn(saleId: string, payload: unknown, key = randomUUID()) {
+  function postReturn(saleId: string, payload: object, key = randomUUID()) {
     return agent.post(`/api/sales/${saleId}/returns`).set('Idempotency-Key', key).send(payload)
   }
 
@@ -56,7 +60,7 @@ describe('return disposition', () => {
     const sale = await sell()
     const result = await postReturn(sale.id, {
       reason: 'damaged',
-      items: [{ saleLineId: sale.lines[0].id, quantity: 1 }],
+      items: [{ saleLineId: sale.firstLineId, quantity: 1 }],
     }).expect(201)
     expect(await stock(coffee)).toBe(17)
     expect((await database.query('SELECT disposition FROM return_lines')).rows).toEqual([{ disposition: 'damaged' }])
@@ -86,7 +90,7 @@ describe('return disposition', () => {
   it('replays the same disposition and refuses a changed disposition for the same key', async () => {
     const sale = await sell()
     const key = randomUUID()
-    const line = { saleLineId: sale.lines[0].id, quantity: 1 }
+    const line = { saleLineId: sale.firstLineId, quantity: 1 }
     const payload = { reason: 'other', items: [{ ...line, disposition: 'restock' }] }
     const first = await postReturn(sale.id, payload, key).expect(201)
     const replay = await postReturn(sale.id, payload, key).expect(201)
@@ -100,7 +104,7 @@ describe('return disposition', () => {
 
   it('splits a sold line by disposition without duplicating its refund entitlement', async () => {
     const sale = await sell([coffee], 2)
-    const saleLineId = sale.lines[0].id
+    const saleLineId = sale.firstLineId
     await postReturn(sale.id, {
       reason: 'other',
       items: [
@@ -115,7 +119,7 @@ describe('return disposition', () => {
 
   it('commits one of two overlapping HTTP returns for the last unit', async () => {
     const sale = await sell()
-    const payload = { reason: 'other', items: [{ saleLineId: sale.lines[0].id, quantity: 1 }] }
+    const payload = { reason: 'other', items: [{ saleLineId: sale.firstLineId, quantity: 1 }] }
     const responses = await Promise.all([postReturn(sale.id, payload), postReturn(sale.id, payload)])
     expect(responses.map(({ status }) => status).sort()).toEqual([201, 409])
     expect(responses.find(({ status }) => status === 409)?.body.error.code).toBe('RETURN_QUANTITY_EXCEEDED')

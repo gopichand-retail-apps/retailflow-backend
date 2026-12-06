@@ -266,7 +266,7 @@ describe('RetailFlow checkout and return transaction edges', () => {
     const payload = checkoutBody()
     const original = await agent.post('/api/sales/quote').send({ items: payload.items }).expect(200)
     const quotedTotalMinor = original.body.quote.totalMinor as number
-    await database.query('UPDATE products SET unit_price_minor = $1 WHERE id = $2', [2000, payload.items[0].productId])
+    await database.query('UPDATE products SET unit_price_minor = $1 WHERE id = $2', [2000, 'product-coffee-beans'])
     const revised = await agent.post('/api/sales/quote').send({ items: payload.items }).expect(200)
     const result = await agent
       .post('/api/sales')

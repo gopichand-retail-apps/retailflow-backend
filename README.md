@@ -14,7 +14,7 @@ Use Node **24.15.0**, npm, and the committed package-lock.json. From the full Re
 
 Health: http://127.0.0.1:5002/health. Direct startup stores data under `.local/postgres`; the workspace launcher can select a separate app-owned path. The [API contract](openapi.json) and [canonical architecture](docs/architecture.md) describe the existing routes and trust boundaries. The architecture guide is inside this repository.
 
-Known release gaps: Demo-role login is disabled by NODE_ENV=production. Production identity, store isolation, recovery, and hosting remain open. The baseline has formatting and Windows path-test failures.
+Known release gaps include production identity, broader store isolation verification, recovery, and hosting. Demo-role login is disabled by `NODE_ENV=production`.
 
 Express and TypeScript API for the local POS simulator. It uses embedded
 PostgreSQL through PGlite and stores its local database under `.local/postgres`.
@@ -59,9 +59,9 @@ An unlisted request gets `421 HOST_NOT_ALLOWED` with `Cache-Control: no-store`.
 
 All state-changing sales and return requests require an `Idempotency-Key` header.
 A key replays only for the store and operator that created it (a return key also
-stays bound to its sale), and only for an identical payload. Any other caller gets
-`409 IDEMPOTENCY_CONFLICT`, and a return is authorized against the sale before any
-stored result is replayed.
+stays bound to its sale), and only for an identical payload. Refusals return
+`409 IDEMPOTENCY_CONFLICT` or `404 SALE_NOT_FOUND` for an inaccessible sale.
+The audit records the reason and a truncated key digest.
 The server validates input, enforces store roles, calculates prices, and writes
 inventory, sale, tender, return, and audit records in transactions.
 
