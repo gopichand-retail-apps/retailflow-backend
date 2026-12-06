@@ -165,7 +165,10 @@ UI; local queue data is not authoritative.
 Precondition: the user is a supervisor or store administrator and the sale is
 visible to that user's store. The API locks the sale row, verifies remaining
 returnable quantities, computes the refund from the original sale lines, and
-commits return lines, stock restoration, sale status, and audit event together.
+commits return lines, sellable-stock restoration, sale status, and audit together.
+Each line records its disposition. A damaged reason defaults to `damaged` and
+other reasons default to `restock`. Only restocked lines increase stock and
+write inventory movements. Sale details return the recorded per-line disposition.
 An over-return is rejected with `409 RETURN_QUANTITY_EXCEEDED`; idempotency and
 transaction serialization prevent a concurrent duplicate from restoring stock
 twice. The caller is authorized against the sale (store and role) before the
@@ -187,8 +190,12 @@ The API owns the current persistence boundary. Keep database engines, schema/mig
 
 ### Data Ownership
 
-The initial schema is defined in
-[`src/db/migrations/001_initial.sql`](../src/db/migrations/001_initial.sql).
+Startup applies missing SQL migrations in filename order. Each file and its
+`schema_migrations` record commit together and are copied into the built API.
+
+1. [001_initial.sql](../src/db/migrations/001_initial.sql) creates the initial schema.
+2. [002_return_disposition.sql](../src/db/migrations/002_return_disposition.sql) adds a constrained
+   disposition defaulting historical rows to `restock`, which reflects the stock they already restored.
 Money is stored as integer USD minor units. Prices, role assignments, inventory,
 sale state, refunds, and audit events are server-owned.
 
@@ -284,6 +291,7 @@ The two Git repositories remain separate. Each owns one maintained README and th
 | Capability                       | Acceptance                                                        | Owner/path                         | Current status                                                | Evidence                               | Risk                                                                                                                                                                                     |
 | -------------------------------- | ----------------------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Repository-local architecture    | Guide available in this checkout and linked from README           | docs/architecture.md; README.md    | Documented and validated                                      | File, link, and diagram checks         | Keep documentation consistent with source changes                                                                                                                                        |
+| Return disposition | Damaged units stay out of sellable stock and the last unit can be returned once | src/services/returns-service.ts; src/db/migrations/002_return_disposition.sql | Implemented | return-disposition.test.ts; database.test.ts | Physical handling remains a supervisor responsibility |
 | API composition and domain state | Preserve existing workflows and failure states                    | src/server.ts and source map       | Implemented; application verification limits are listed below | Current source and existing app design | Demo-role login is disabled by NODE_ENV=production. Production identity, store isolation, recovery, and hosting remain open. The baseline has formatting and Windows path-test failures. |
 | Public deployment                | Verified identity, data durability, recovery, and hosted behavior | Existing deployment/API boundaries | Needs separate hardening/verification                         | No new hosted evidence                 | Local checks do not establish production readiness                                                                                                                                       |
 

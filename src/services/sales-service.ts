@@ -125,8 +125,12 @@ export async function saleDetails(database: RetailDatabase, saleId: string, user
     listSaleLines(database, saleId),
     database.query('SELECT kind, amount_minor AS "amountMinor" FROM tenders WHERE sale_id = $1', [saleId]),
     database.query(
-      `SELECT id, reason, refund_minor AS "refundMinor", created_at AS "createdAt"
-       FROM returns WHERE sale_id = $1 ORDER BY created_at ASC`,
+      `SELECT r.id, r.reason, r.refund_minor AS "refundMinor", r.created_at AS "createdAt",
+        COALESCE(jsonb_agg(jsonb_build_object(
+          'saleLineId', rl.sale_line_id, 'quantity', rl.quantity, 'disposition', rl.disposition
+        ) ORDER BY rl.sale_line_id, rl.disposition) FILTER (WHERE rl.id IS NOT NULL), '[]'::jsonb) AS items
+       FROM returns r LEFT JOIN return_lines rl ON rl.return_id = r.id
+       WHERE r.sale_id = $1 GROUP BY r.id ORDER BY r.created_at ASC`,
       [saleId],
     ),
   ])

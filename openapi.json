@@ -1251,6 +1251,18 @@
             "type": "integer",
             "minimum": 1
           },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["saleLineId", "quantity", "disposition"],
+              "properties": {
+                "saleLineId": { "type": "string" },
+                "quantity": { "type": "integer", "minimum": 1 },
+                "disposition": { "type": "string", "enum": ["restock", "damaged"] }
+              }
+            }
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
@@ -1349,6 +1361,11 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 100
+                },
+                "disposition": {
+                  "type": "string",
+                  "enum": ["restock", "damaged"],
+                  "description": "Defaults to damaged for a damaged reason and restock otherwise. Only restock restores sellable stock."
                 }
               },
               "additionalProperties": false
