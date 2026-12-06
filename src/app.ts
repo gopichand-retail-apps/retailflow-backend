@@ -9,6 +9,7 @@ import { pinoHttp } from 'pino-http'
 import type { RetailDatabase } from './db/database.js'
 import { ApiError, PriceChangedError } from './http/api-error.js'
 import { ReplayRefusedError } from './http/audit.js'
+import { allowHosts } from './http/allowed-hosts.js'
 import { createAuthRouter } from './http/auth.js'
 import { createOverviewRouter } from './http/overview.js'
 import { createProductsRouter } from './http/products.js'
@@ -120,6 +121,7 @@ export function createApp(options: CreateAppOptions) {
   const allowedOrigins = allowedFrontendOrigins(options.frontendOrigin, options.environment)
 
   app.disable('x-powered-by')
+  app.use(allowHosts())
   app.use((request, response, next) => {
     request.traceId = traceId(request)
     response.setHeader('X-Trace-ID', request.traceId)

@@ -51,6 +51,12 @@ data-flow, schema, and workflow diagrams, and
 [`docs/security/threat-model.md`](docs/security/threat-model.md) for the local
 prototype's trust boundaries and unresolved risks.
 
+The API checks the HTTP `Host` before any route runs. It accepts `127.0.0.1`,
+`localhost`, and `[::1]` on valid ports. For an explicitly configured proxy or
+hostname, set `RETAILFLOW_ALLOWED_HOSTS` to a comma-separated list of bare names.
+Wildcards, empty entries, schemes, and ports in the setting fail startup.
+An unlisted request gets `421 HOST_NOT_ALLOWED` with `Cache-Control: no-store`.
+
 All state-changing sales and return requests require an `Idempotency-Key` header.
 A key replays only for the store and operator that created it (a return key also
 stays bound to its sale), and only for an identical payload. Any other caller gets
