@@ -14,7 +14,7 @@
     "validate:openapi": "node scripts/validate-openapi.mjs"
   },
   "overrides": {
-    "minimatch": "11.0.1"
+    "minimatch": "11.0.10"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.3.15",
