@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { DemoUser, RetailDatabase } from '../db/database.js'
 import { calculateRefundPortion } from '../domain/returns.js'
 import { ApiError, requireValue } from '../http/api-error.js'
-import { recordAuditEvent } from '../http/audit.js'
+import { recordAuditEvent, replayOwnerMismatch, ReplayRefusedError } from '../http/audit.js'
 import type { ReturnDisposition, ReturnInput } from '../sales-schema.js'
 import { findSale, hashRequest, listSaleLines, type SaleLineRow } from './sales-service.js'
 
@@ -26,7 +26,22 @@ export async function createReturn(input: {
       })
   const scope: ReplayScope = { user, saleId, requestHash, legacyHash }
   // Authorize the caller against the sale before any replay lookup can return a stored result.
-  await findSale(database, saleId, user)
+  await findSale(database, saleId, user).catch(async (error: unknown) => {
+    if (error instanceof ApiError && error.code === 'SALE_NOT_FOUND') {
+      const refused = await lookupReturnByKey(database, idempotencyKey)
+      if (refused) {
+        throw new ReplayRefusedError({
+          user,
+          key: idempotencyKey,
+          entityType: 'return',
+          entityId: refused.id,
+          reasonCode: 'STORE_MISMATCH',
+          publicError: error,
+        })
+      }
+    }
+    throw error
+  })
   const existing = await findReturnByKey(database, scope, idempotencyKey)
   if (existing) return getReturn(database, existing.id)
 
@@ -53,7 +68,13 @@ export async function createReturn(input: {
     if (inserted.rows.length === 0) {
       const concurrentDuplicate = await findReturnByKey(database, scope, idempotencyKey)
       if (concurrentDuplicate) return getReturn(database, concurrentDuplicate.id)
-      throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'Return request was already processed')
+      throw new ReplayRefusedError({
+        user,
+        key: idempotencyKey,
+        entityType: 'return',
+        reasonCode: 'KEY_CONFLICT',
+        publicError: new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'Return request was already processed'),
+      })
     }
 
     await persistReturnLines(database, user, returnId, items)
@@ -127,7 +148,7 @@ interface ReplayScope {
   legacyHash: string | undefined
 }
 
-async function findReturnByKey(database: RetailDatabase, scope: ReplayScope, key: string) {
+async function lookupReturnByKey(database: RetailDatabase, key: string) {
   const result = await database.query<{
     id: string
     requestHash: string
@@ -140,14 +161,26 @@ async function findReturnByKey(database: RetailDatabase, scope: ReplayScope, key
      FROM returns WHERE idempotency_key = $1`,
     [key],
   )
-  const duplicate = result.rows[0]
+  return result.rows[0]
+}
+
+async function findReturnByKey(database: RetailDatabase, scope: ReplayScope, key: string) {
+  const duplicate = await lookupReturnByKey(database, key)
   if (!duplicate) return undefined
 
   // A key replays only for the store, operator and sale that created it, and only for the same payload.
-  const sameOwner = duplicate.storeId === scope.user.storeId && duplicate.supervisorId === scope.user.id
+  const ownerMismatch = replayOwnerMismatch(scope.user, duplicate.storeId, duplicate.supervisorId)
   const samePayload = duplicate.requestHash === scope.requestHash || duplicate.requestHash === scope.legacyHash
-  if (!sameOwner || duplicate.saleId !== scope.saleId || !samePayload) {
-    throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'That key was already used for a different return')
+  const saleMismatch = duplicate.saleId !== scope.saleId
+  if (ownerMismatch || saleMismatch || !samePayload) {
+    throw new ReplayRefusedError({
+      user: scope.user,
+      key,
+      entityType: 'return',
+      entityId: duplicate.id,
+      reasonCode: ownerMismatch ?? (saleMismatch ? 'SALE_MISMATCH' : 'PAYLOAD_MISMATCH'),
+      publicError: new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'That key was already used for a different return'),
+    })
   }
   return duplicate
 }

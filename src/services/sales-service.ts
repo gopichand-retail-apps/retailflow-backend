@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { DemoUser, RetailDatabase } from '../db/database.js'
 import { calculatePrice } from '../domain/pricing.js'
 import { ApiError, PriceChangedError, requireValue } from '../http/api-error.js'
-import { recordAuditEvent } from '../http/audit.js'
+import { recordAuditEvent, replayOwnerMismatch, ReplayRefusedError } from '../http/audit.js'
 import { idempotencyKeySchema, maximumDiscountByRole, type CheckoutInput } from '../sales-schema.js'
 
 export interface ProductForSale {
@@ -167,9 +167,16 @@ async function findExistingSale(
   if (!existing) return undefined
 
   // A key replays only for the store and operator that created it, and only for the same payload.
-  const sameOwner = existing.storeId === scope.user.storeId && existing.cashierId === scope.user.id
-  if (!sameOwner || existing.requestHash !== scope.requestHash) {
-    throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'That key was already used for a different checkout')
+  const reason = replayOwnerMismatch(scope.user, existing.storeId, existing.cashierId)
+  if (reason || existing.requestHash !== scope.requestHash) {
+    throw new ReplayRefusedError({
+      user: scope.user,
+      key: idempotencyKey,
+      entityType: 'sale',
+      entityId: existing.id,
+      reasonCode: reason ?? 'PAYLOAD_MISMATCH',
+      publicError: new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'That key was already used for a different checkout'),
+    })
   }
 
   return existing

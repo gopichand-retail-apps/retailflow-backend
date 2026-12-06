@@ -8,6 +8,7 @@ import pino, { type DestinationStream, type Logger } from 'pino'
 import { pinoHttp } from 'pino-http'
 import type { RetailDatabase } from './db/database.js'
 import { ApiError, PriceChangedError } from './http/api-error.js'
+import { ReplayRefusedError } from './http/audit.js'
 import { createAuthRouter } from './http/auth.js'
 import { createOverviewRouter } from './http/overview.js'
 import { createProductsRouter } from './http/products.js'
@@ -78,8 +79,16 @@ function allowedFrontendOrigins(frontendOrigin: string, environment: string): Se
   return allowed
 }
 
-function createErrorHandler(): ErrorRequestHandler {
-  return (error: unknown, request, response, _next) => {
+function createErrorHandler(database: RetailDatabase): ErrorRequestHandler {
+  return async (error: unknown, request, response, _next) => {
+    if (error instanceof ReplayRefusedError) {
+      await error.record(database, String(request.id)).catch(() => {
+        request.log.error(
+          { eventName: 'audit.write.failed', requestId: String(request.id) },
+          'Replay audit write failed',
+        )
+      })
+    }
     const apiError = error instanceof ApiError ? error : null
     const status = apiError?.status ?? 500
     const code = apiError?.code ?? 'INTERNAL_ERROR'
@@ -190,7 +199,7 @@ export function createApp(options: CreateAppOptions) {
   app.use('/api/v1', apiRoutes)
   if (options.environment !== 'production') app.use('/api', apiRoutes)
   app.use((_request, _response, next) => next(new ApiError(404, 'NOT_FOUND', 'Route not found')))
-  app.use(createErrorHandler())
+  app.use(createErrorHandler(options.database))
 
   return app
 }
