@@ -2,9 +2,10 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import express from 'express'
 import pino from 'pino'
 import request from 'supertest'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from '../app.js'
-import { createDatabase, type RetailDatabase } from '../db/database.js'
+import type { RetailDatabase } from '../db/database.js'
+import { openSharedTestDatabase, resetSharedTestDatabase } from '../test-support/shared-database.js'
 import { ApiError } from './api-error.js'
 import { createClearedSessionCookieHeader, createSessionCookieHeader, requireRole } from './auth.js'
 
@@ -12,9 +13,14 @@ describe('RetailFlow sessions', () => {
   let database: RetailDatabase
   let app: ReturnType<typeof createApp>
 
+  beforeAll(async () => {
+    database = await openSharedTestDatabase()
+  })
+
+  afterAll(async () => database.close())
+
   beforeEach(async () => {
-    database = createDatabase('memory://')
-    await database.initialize()
+    await resetSharedTestDatabase(database)
     app = createApp({
       database,
       frontendOrigin: 'http://127.0.0.1:5001',
@@ -22,10 +28,6 @@ describe('RetailFlow sessions', () => {
       sessionTtlHours: 8,
       logger: pino({ level: 'silent' }),
     })
-  })
-
-  afterEach(async () => {
-    await database.close()
   })
 
   it('rejects unknown cookie tokens', async () => {

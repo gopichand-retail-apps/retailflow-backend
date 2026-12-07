@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import pino from 'pino'
 import request from 'supertest'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from '../app.js'
-import { createDatabase, type RetailDatabase } from '../db/database.js'
+import type { RetailDatabase } from '../db/database.js'
+import { openSharedTestDatabase, resetSharedTestDatabase } from '../test-support/shared-database.js'
 
 const coffee = 'product-coffee-beans'
 const mug = 'product-ceramic-mug'
@@ -12,9 +13,14 @@ describe('return disposition', () => {
   let database: RetailDatabase
   let agent: ReturnType<typeof request.agent>
 
+  beforeAll(async () => {
+    database = await openSharedTestDatabase()
+  })
+
+  afterAll(async () => database.close())
+
   beforeEach(async () => {
-    database = createDatabase('memory://')
-    await database.initialize()
+    await resetSharedTestDatabase(database)
     agent = request.agent(
       createApp({
         database,
@@ -26,8 +32,6 @@ describe('return disposition', () => {
     )
     await agent.post('/api/auth/demo-login').send({ role: 'supervisor' }).expect(200)
   })
-
-  afterEach(async () => database.close())
 
   async function sell(products = [coffee], quantity = 1) {
     const items = products.map((productId) => ({ productId, quantity }))

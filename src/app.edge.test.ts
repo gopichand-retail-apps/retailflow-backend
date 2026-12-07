@@ -1,17 +1,23 @@
 import { randomUUID } from 'node:crypto'
 import pino from 'pino'
 import request from 'supertest'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from './app.js'
-import { createDatabase, type RetailDatabase } from './db/database.js'
+import type { RetailDatabase } from './db/database.js'
+import { openSharedTestDatabase, resetSharedTestDatabase } from './test-support/shared-database.js'
 
 describe('RetailFlow API edge conditions', () => {
   let database: RetailDatabase
   let app: ReturnType<typeof createApp>
 
+  beforeAll(async () => {
+    database = await openSharedTestDatabase()
+  })
+
+  afterAll(async () => database.close())
+
   beforeEach(async () => {
-    database = createDatabase('memory://')
-    await database.initialize()
+    await resetSharedTestDatabase(database)
     app = createApp({
       database,
       frontendOrigin: 'http://127.0.0.1:5001',
@@ -21,9 +27,8 @@ describe('RetailFlow API edge conditions', () => {
     })
   })
 
-  afterEach(async () => {
+  afterEach(() => {
     vi.restoreAllMocks()
-    await database.close()
   })
 
   it('rejects unavailable products and records partial returns accurately', async () => {

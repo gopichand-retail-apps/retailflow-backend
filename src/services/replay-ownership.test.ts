@@ -1,9 +1,10 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import pino from 'pino'
 import request from 'supertest'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from '../app.js'
-import { createDatabase, type DemoUser, type RetailDatabase } from '../db/database.js'
+import type { DemoUser, RetailDatabase } from '../db/database.js'
+import { openSharedTestDatabase, resetSharedTestDatabase } from '../test-support/shared-database.js'
 
 interface Operator {
   id: string
@@ -36,9 +37,14 @@ describe('sale and return replay ownership', () => {
   let cookies: Record<string, string>
   let logs: string
 
+  beforeAll(async () => {
+    database = await openSharedTestDatabase()
+  })
+
+  afterAll(async () => database.close())
+
   beforeEach(async () => {
-    database = createDatabase('memory://')
-    await database.initialize()
+    await resetSharedTestDatabase(database)
     logs = ''
     app = createApp({
       database,
@@ -56,10 +62,6 @@ describe('sale and return replay ownership', () => {
     })
     cookies = {}
     for (const operator of ALL_OPERATORS) cookies[operator.id] = await seedSession(operator)
-  })
-
-  afterEach(async () => {
-    await database.close()
   })
 
   async function seedSession(operator: Operator): Promise<string> {

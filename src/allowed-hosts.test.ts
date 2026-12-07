@@ -1,6 +1,6 @@
 import pino from 'pino'
 import request from 'supertest'
-import { afterAll, afterEach, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { createApp } from './app.js'
 import { createDatabase } from './db/database.js'
 
@@ -13,6 +13,9 @@ const options = {
   logger: pino({ level: 'silent' }),
 }
 
+// Boot the embedded database in a hook. Created but not awaited, its start-up (seconds of synchronous WebAssembly
+// work) lands inside whichever test runs first and counts against that test's 5 s limit.
+beforeAll(async () => database.initialize())
 afterAll(async () => database.close())
 afterEach(() => vi.unstubAllEnvs())
 

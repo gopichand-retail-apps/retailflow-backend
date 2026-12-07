@@ -1,18 +1,23 @@
 import { readFile } from 'node:fs/promises'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { openSharedTestDatabase, resetSharedTestDatabase } from '../test-support/shared-database.js'
 import { createDatabase, type RetailDatabase } from './database.js'
 
 describe('RetailDatabase transactions', () => {
   let database: RetailDatabase
 
-  beforeEach(async () => {
-    database = createDatabase('memory://')
-    await database.initialize()
+  beforeAll(async () => {
+    database = await openSharedTestDatabase()
   })
 
-  afterEach(async () => {
+  afterAll(async () => database.close())
+
+  beforeEach(async () => {
+    await resetSharedTestDatabase(database)
+  })
+
+  afterEach(() => {
     vi.restoreAllMocks()
-    await database.close()
   })
 
   it('serializes concurrent operations on the embedded PostgreSQL connection', async () => {
@@ -67,9 +72,19 @@ describe('RetailDatabase transactions', () => {
   })
 })
 
-it('upgrades a database with only 001 and preserves historical restocked returns', async () => {
-  const database = createDatabase('memory://')
-  try {
+describe('RetailDatabase upgrade', () => {
+  let database: RetailDatabase
+
+  // A database holding only migration 001 cannot be the shared seeded one. Boot it in a hook: start-up takes
+  // seconds, and inside the test it would count against the test's 5 s limit.
+  beforeAll(async () => {
+    database = createDatabase('memory://')
+    await database.query('SELECT 1')
+  })
+
+  afterAll(async () => database.close())
+
+  it('upgrades a database with only 001 and preserves historical restocked returns', async () => {
     await database.exec(await readFile(new URL('./migrations/001_initial.sql', import.meta.url), 'utf8'))
     await database.exec(`
       CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
@@ -103,7 +118,5 @@ it('upgrades a database with only 001 and preserves historical restocked returns
     expect((await database.query('SELECT disposition, quantity, refund_minor FROM return_lines')).rows).toEqual([
       { disposition: 'restock', quantity: 1, refund_minor: 10 },
     ])
-  } finally {
-    await database.close()
-  }
+  })
 })
