@@ -10,11 +10,11 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint . --max-warnings=0",
-    "format:check": "prettier --check 'src/**/*.ts' 'scripts/**/*.mjs' 'eslint.config.js' 'vitest.config.ts' 'tsconfig*.json' 'package.json'",
+    "format:check": "prettier --check \"src/**/*.ts\" \"scripts/**/*.mjs\" \"eslint.config.js\" \"vitest.config.ts\" \"tsconfig*.json\" \"package.json\"",
     "validate:openapi": "node scripts/validate-openapi.mjs"
   },
   "overrides": {
-    "minimatch": "11.0.1"
+    "minimatch": "11.0.10"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.3.15",

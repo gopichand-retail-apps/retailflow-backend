@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DemoUser, RetailDatabase } from '../db/database.js'
 import { calculatePrice } from '../domain/pricing.js'
-import { ApiError, requireValue } from '../http/api-error.js'
+import { ApiError, PriceChangedError, requireValue } from '../http/api-error.js'
 import { recordAuditEvent } from '../http/audit.js'
+import { findExistingSale } from './sale-replay.js'
 import { idempotencyKeySchema, maximumDiscountByRole, type CheckoutInput } from '../sales-schema.js'
 
 export interface ProductForSale {
@@ -125,8 +126,12 @@ export async function saleDetails(database: RetailDatabase, saleId: string, user
     listSaleLines(database, saleId),
     database.query('SELECT kind, amount_minor AS "amountMinor" FROM tenders WHERE sale_id = $1', [saleId]),
     database.query(
-      `SELECT id, reason, refund_minor AS "refundMinor", created_at AS "createdAt"
-       FROM returns WHERE sale_id = $1 ORDER BY created_at ASC`,
+      `SELECT r.id, r.reason, r.refund_minor AS "refundMinor", r.created_at AS "createdAt",
+        COALESCE(jsonb_agg(jsonb_build_object(
+          'saleLineId', rl.sale_line_id, 'quantity', rl.quantity, 'disposition', rl.disposition
+        ) ORDER BY rl.sale_line_id, rl.disposition) FILTER (WHERE rl.id IS NOT NULL), '[]'::jsonb) AS items
+       FROM returns r LEFT JOIN return_lines rl ON rl.return_id = r.id
+       WHERE r.sale_id = $1 GROUP BY r.id ORDER BY r.created_at ASC`,
       [saleId],
     ),
   ])
@@ -147,28 +152,6 @@ export async function saleDetails(database: RetailDatabase, saleId: string, user
     tenders: tenders.rows,
     returns: returns.rows,
   }
-}
-
-async function findExistingSale(
-  database: RetailDatabase,
-  scope: { user: DemoUser; requestHash: string },
-  idempotencyKey: string,
-) {
-  const result = await database.query<{ id: string; requestHash: string; storeId: string; cashierId: string }>(
-    `SELECT id, request_hash AS "requestHash", store_id AS "storeId", cashier_id AS "cashierId"
-     FROM sales WHERE idempotency_key = $1`,
-    [idempotencyKey],
-  )
-  const existing = result.rows[0]
-  if (!existing) return undefined
-
-  // A key replays only for the store and operator that created it, and only for the same payload.
-  const sameOwner = existing.storeId === scope.user.storeId && existing.cashierId === scope.user.id
-  if (!sameOwner || existing.requestHash !== scope.requestHash) {
-    throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'That key was already used for a different checkout')
-  }
-
-  return existing
 }
 
 export async function loadProductsForCheckout(
@@ -259,6 +242,9 @@ async function persistSale(input: {
     products,
     discountBasisPoints: body.discountBasisPoints,
   })
+  if (body.quotedTotalMinor !== undefined && body.quotedTotalMinor !== price.totalMinor) {
+    throw new PriceChangedError(price)
+  }
   const tenderTotal = body.tenders.reduce((sum, tender) => sum + tender.amountMinor, 0)
   if (tenderTotal !== price.totalMinor) {
     throw new ApiError(400, 'TENDER_TOTAL_MISMATCH', 'Tender amounts must equal the server-calculated total')

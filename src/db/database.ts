@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import { PGlite } from '@electric-sql/pglite'
 
 export interface DemoUser {
@@ -147,14 +147,7 @@ export class RetailDatabase {
         'version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())',
     )
 
-    const migration = await this.query<{ version: string }>(
-      'SELECT version FROM schema_migrations WHERE version = $1',
-      ['001_initial'],
-    )
-
-    if (migration.rows.length === 0) {
-      await this.applyInitialMigration()
-    }
+    await this.applyMigrations()
 
     await this.seedDemoData()
   }
@@ -198,12 +191,20 @@ export class RetailDatabase {
     return this.client.close()
   }
 
-  private async applyInitialMigration(): Promise<void> {
-    const sql = await readFile(new URL('./migrations/001_initial.sql', import.meta.url), 'utf8')
-    await this.transaction(async () => {
-      await this.exec(sql)
-      await this.query('INSERT INTO schema_migrations (version) VALUES ($1)', ['001_initial'])
-    })
+  private async applyMigrations(): Promise<void> {
+    const directory = new URL('./migrations/', import.meta.url)
+    const files = (await readdir(directory)).filter((file) => file.endsWith('.sql')).sort()
+    const { rows } = await this.query<{ version: string }>('SELECT version FROM schema_migrations')
+    const applied = new Set(rows.map(({ version }) => version))
+    for (const file of files) {
+      const version = file.slice(0, -4)
+      if (applied.has(version)) continue
+      const sql = await readFile(new URL(file, directory), 'utf8')
+      await this.transaction(async () => {
+        await this.exec(sql)
+        await this.query('INSERT INTO schema_migrations (version) VALUES ($1)', [version])
+      })
+    }
   }
 
   private async seedDemoData(): Promise<void> {

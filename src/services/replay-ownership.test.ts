@@ -1,9 +1,10 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import pino from 'pino'
 import request from 'supertest'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from '../app.js'
-import { createDatabase, type DemoUser, type RetailDatabase } from '../db/database.js'
+import type { DemoUser, RetailDatabase } from '../db/database.js'
+import { openSharedTestDatabase, resetSharedTestDatabase } from '../test-support/shared-database.js'
 
 interface Operator {
   id: string
@@ -34,23 +35,33 @@ describe('sale and return replay ownership', () => {
   let app: ReturnType<typeof createApp>
 
   let cookies: Record<string, string>
+  let logs: string
+
+  beforeAll(async () => {
+    database = await openSharedTestDatabase()
+  })
+
+  afterAll(async () => database.close())
 
   beforeEach(async () => {
-    database = createDatabase('memory://')
-    await database.initialize()
+    await resetSharedTestDatabase(database)
+    logs = ''
     app = createApp({
       database,
       frontendOrigin: 'http://127.0.0.1:5001',
       environment: 'test',
       sessionTtlHours: 8,
-      logger: pino({ level: 'silent' }),
+      logger: pino(
+        { level: 'info' },
+        {
+          write: (message) => {
+            logs += message
+          },
+        },
+      ),
     })
     cookies = {}
     for (const operator of ALL_OPERATORS) cookies[operator.id] = await seedSession(operator)
-  })
-
-  afterEach(async () => {
-    await database.close()
   })
 
   async function seedSession(operator: Operator): Promise<string> {
@@ -101,6 +112,37 @@ describe('sale and return replay ownership', () => {
     return result.rows[0]?.stock ?? -1
   }
 
+  async function expectRefusal(input: {
+    actor: Operator
+    key: string
+    entityType: 'sale' | 'return'
+    entityId: string
+    reasonCode: string
+    response: Awaited<ReturnType<typeof postSale>>
+  }) {
+    const { actor, key, entityType, entityId, reasonCode, response } = input
+    const { rows } = await database.query(
+      `SELECT actor_id, store_id, entity_type, entity_id, metadata FROM audit_events
+       WHERE event_name = 'idempotency.replay_refused'`,
+    )
+    expect(rows).toEqual([
+      {
+        actor_id: actor.id,
+        store_id: actor.storeId,
+        entity_type: entityType,
+        entity_id: entityId,
+        metadata: {
+          reasonCode,
+          keyDigest: createHash('sha256').update(key).digest('hex').slice(0, 12),
+          requestId: response.headers['x-request-id'],
+        },
+      },
+    ])
+    expect(JSON.stringify((await database.query('SELECT * FROM audit_events')).rows)).not.toContain(key)
+    expect(JSON.stringify(response.body)).not.toContain(key)
+    expect(logs).not.toContain(key)
+  }
+
   describe('checkout replay', () => {
     it('returns the same receipt to the original cashier after a lost reply', async () => {
       const key = randomUUID()
@@ -140,13 +182,37 @@ describe('sale and return replay ownership', () => {
 
     it('does not replay a key across stores', async () => {
       const key = randomUUID()
-      await postSale(CASHIER_ONE, key).expect(201)
+      const first = await postSale(CASHIER_ONE, key).expect(201)
 
       const replay = await postSale(CASHIER_OTHER_STORE, key)
 
       expect(replay.status).toBe(409)
       expect(replay.body.error.code).toBe('IDEMPOTENCY_CONFLICT')
       expect(await count('sales')).toBe(1)
+      await expectRefusal({
+        actor: CASHIER_OTHER_STORE,
+        key,
+        entityType: 'sale',
+        entityId: first.body.sale.id,
+        reasonCode: 'STORE_MISMATCH',
+        response: replay,
+      })
+    })
+
+    it('audits a changed checkout payload without exposing its key', async () => {
+      const key = randomUUID()
+      const first = await postSale(CASHIER_ONE, key).expect(201)
+      const replay = await postSale(CASHIER_ONE, key)
+        .send({ ...checkoutBody, discountBasisPoints: 50 })
+        .expect(409)
+      await expectRefusal({
+        actor: CASHIER_ONE,
+        key,
+        entityType: 'sale',
+        entityId: first.body.sale.id,
+        reasonCode: 'PAYLOAD_MISMATCH',
+        response: replay,
+      })
     })
   })
 
@@ -170,7 +236,7 @@ describe('sale and return replay ownership', () => {
     it('checks the caller store before replaying, so another store cannot read a return through its key', async () => {
       const { saleId, lineId } = await recordedSale()
       const key = randomUUID()
-      await postReturn(SUPERVISOR_ONE, saleId, key, lineId).expect(201)
+      const first = await postReturn(SUPERVISOR_ONE, saleId, key, lineId).expect(201)
 
       const replay = await postReturn(SUPERVISOR_OTHER_STORE, saleId, key, lineId)
 
@@ -178,12 +244,20 @@ describe('sale and return replay ownership', () => {
       expect(replay.body.error.code).toBe('SALE_NOT_FOUND')
       expect(JSON.stringify(replay.body)).not.toContain('refundMinor')
       expect(await count('returns')).toBe(1)
+      await expectRefusal({
+        actor: SUPERVISOR_OTHER_STORE,
+        key,
+        entityType: 'return',
+        entityId: first.body.return.id,
+        reasonCode: 'STORE_MISMATCH',
+        response: replay,
+      })
     })
 
     it('does not replay a return key for a different operator in the same store', async () => {
       const { saleId, lineId } = await recordedSale()
       const key = randomUUID()
-      await postReturn(SUPERVISOR_ONE, saleId, key, lineId).expect(201)
+      const first = await postReturn(SUPERVISOR_ONE, saleId, key, lineId).expect(201)
 
       const replay = await postReturn(ADMIN_ONE, saleId, key, lineId)
 
@@ -191,6 +265,14 @@ describe('sale and return replay ownership', () => {
       expect(replay.body.error.code).toBe('IDEMPOTENCY_CONFLICT')
       expect(await count('returns')).toBe(1)
       expect(await coffeeStock()).toBe(18)
+      await expectRefusal({
+        actor: ADMIN_ONE,
+        key,
+        entityType: 'return',
+        entityId: first.body.return.id,
+        reasonCode: 'OWNER_MISMATCH',
+        response: replay,
+      })
     })
 
     it('does not replay a return key against a different sale in the same store', async () => {

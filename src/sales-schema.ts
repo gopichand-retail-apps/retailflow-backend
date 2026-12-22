@@ -19,6 +19,7 @@ export const quoteSchema = z.object({
 export const checkoutSchema = z.object({
   items: saleItemsSchema,
   discountBasisPoints: z.number().int().min(0).max(10_000).default(0),
+  quotedTotalMinor: z.number().int().nonnegative().optional(),
   tenders: z
     .array(
       z.object({
@@ -30,12 +31,15 @@ export const checkoutSchema = z.object({
     .max(4),
 })
 
+const dispositionSchema = z.enum(['restock', 'damaged'])
+
 export const returnSchema = z.object({
   items: z
     .array(
       z.object({
         saleLineId: z.string().min(1).max(100),
         quantity: z.number().int().min(1).max(100),
+        disposition: dispositionSchema.optional(),
       }),
     )
     .min(1)
@@ -60,3 +64,4 @@ export type SaleItems = z.infer<typeof saleItemsSchema>
 export type QuoteInput = z.infer<typeof quoteSchema>
 export type CheckoutInput = z.infer<typeof checkoutSchema>
 export type ReturnInput = z.infer<typeof returnSchema>
+export type ReturnDisposition = z.infer<typeof dispositionSchema>

@@ -1,3 +1,5 @@
+import type { PriceSummary } from '../domain/pricing.js'
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -6,6 +8,12 @@ export class ApiError extends Error {
   ) {
     super(message)
     this.name = 'ApiError'
+  }
+}
+
+export class PriceChangedError extends ApiError {
+  constructor(readonly quote: PriceSummary) {
+    super(409, 'PRICE_CHANGED', 'Review the revised quote before completing the sale')
   }
 }
 

@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { DemoUser, RetailDatabase } from '../db/database.js'
 import { calculateRefundPortion } from '../domain/returns.js'
 import { ApiError, requireValue } from '../http/api-error.js'
-import { recordAuditEvent } from '../http/audit.js'
-import type { ReturnInput } from '../sales-schema.js'
+import { recordAuditEvent, replayOwnerMismatch, ReplayRefusedError } from '../http/audit.js'
+import type { ReturnDisposition, ReturnInput } from '../sales-schema.js'
 import { findSale, hashRequest, listSaleLines, type SaleLineRow } from './sales-service.js'
 
 export async function createReturn(input: {
@@ -14,10 +14,34 @@ export async function createReturn(input: {
   idempotencyKey: string
 }) {
   const { database, user, saleId, body, idempotencyKey } = input
-  const requestHash = hashRequest(body)
-  const scope: ReplayScope = { user, saleId, requestHash }
+  const defaultDisposition = body.reason === 'damaged' ? 'damaged' : 'restock'
+  const requestedItems = body.items.map((item) => ({ ...item, disposition: item.disposition ?? defaultDisposition }))
+  const requestHash = hashRequest({ items: requestedItems, reason: body.reason })
+  // Pre-002 returns always restocked, even when the reason was damaged.
+  const legacyHash = body.items.some((item) => item.disposition === 'damaged')
+    ? undefined
+    : hashRequest({
+        items: body.items.map(({ saleLineId, quantity }) => ({ saleLineId, quantity })),
+        reason: body.reason,
+      })
+  const scope: ReplayScope = { user, saleId, requestHash, legacyHash }
   // Authorize the caller against the sale before any replay lookup can return a stored result.
-  await findSale(database, saleId, user)
+  await findSale(database, saleId, user).catch(async (error: unknown) => {
+    if (error instanceof ApiError && error.code === 'SALE_NOT_FOUND') {
+      const refused = await lookupReturnByKey(database, idempotencyKey)
+      if (refused) {
+        throw new ReplayRefusedError({
+          user,
+          key: idempotencyKey,
+          entityType: 'return',
+          entityId: refused.id,
+          reasonCode: 'STORE_MISMATCH',
+          publicError: error,
+        })
+      }
+    }
+    throw error
+  })
   const existing = await findReturnByKey(database, scope, idempotencyKey)
   if (existing) return getReturn(database, existing.id)
 
@@ -27,9 +51,11 @@ export async function createReturn(input: {
     if (duplicate) return getReturn(database, duplicate.id)
 
     const lines = await listSaleLines(database, saleId)
-    const items = calculateReturnItems(lines, body)
+    const items = calculateReturnItems(lines, requestedItems)
     const refundMinor = items.reduce((sum, item) => sum + item.refundMinor, 0)
-    if (refundMinor < 1) throw new ApiError(409, 'RETURN_EMPTY', 'This sale has no refundable amount remaining')
+    if (items.some((item) => item.refundMinor < 1)) {
+      throw new ApiError(409, 'RETURN_EMPTY', 'A return line has no refundable amount remaining')
+    }
 
     const returnId = randomUUID()
     const inserted = await database.query<{ id: string }>(
@@ -42,7 +68,13 @@ export async function createReturn(input: {
     if (inserted.rows.length === 0) {
       const concurrentDuplicate = await findReturnByKey(database, scope, idempotencyKey)
       if (concurrentDuplicate) return getReturn(database, concurrentDuplicate.id)
-      throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'Return request was already processed')
+      throw new ReplayRefusedError({
+        user,
+        key: idempotencyKey,
+        entityType: 'return',
+        reasonCode: 'KEY_CONFLICT',
+        publicError: new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'Return request was already processed'),
+      })
     }
 
     await persistReturnLines(database, user, returnId, items)
@@ -59,15 +91,29 @@ export async function createReturn(input: {
   })
 }
 
-function calculateReturnItems(lines: SaleLineRow[], body: ReturnInput) {
-  const quantities = new Map<string, number>()
-  for (const item of body.items) {
-    quantities.set(item.saleLineId, (quantities.get(item.saleLineId) ?? 0) + item.quantity)
+interface RequestedItem {
+  saleLineId: string
+  quantity: number
+  disposition: ReturnDisposition
+}
+
+interface RefundItem extends Omit<RequestedItem, 'saleLineId'> {
+  line: SaleLineRow
+  refundMinor: number
+}
+
+function calculateReturnItems(lines: SaleLineRow[], items: RequestedItem[]): RefundItem[] {
+  const quantities = new Map<string, Record<ReturnDisposition, number>>()
+  for (const item of items) {
+    const counts = quantities.get(item.saleLineId) ?? { restock: 0, damaged: 0 }
+    counts[item.disposition] += item.quantity
+    quantities.set(item.saleLineId, counts)
   }
 
-  return [...quantities.entries()].map(([lineId, quantity]) => {
+  return [...quantities.entries()].flatMap(([lineId, counts]): RefundItem[] => {
     const line = lines.find((candidate) => candidate.id === lineId)
     if (!line) throw new ApiError(404, 'SALE_LINE_NOT_FOUND', 'One or more sale items were not found')
+    const quantity = counts.restock + counts.damaged
     if (quantity > line.quantity - line.returnedQuantity) {
       throw new ApiError(409, 'RETURN_QUANTITY_EXCEEDED', 'Return quantity exceeds the items remaining')
     }
@@ -79,7 +125,19 @@ function calculateReturnItems(lines: SaleLineRow[], body: ReturnInput) {
       alreadyReturnedQuantity: line.returnedQuantity,
       returningQuantity: quantity,
     })
-    return { line, quantity, refundMinor }
+    if (counts.restock === 0) return [{ line, quantity, refundMinor, disposition: 'damaged' }]
+    if (counts.damaged === 0) return [{ line, quantity, refundMinor, disposition: 'restock' }]
+    const restockRefund = calculateRefundPortion({
+      lineTotalMinor: refundMinor,
+      soldQuantity: quantity,
+      alreadyRefundedMinor: 0,
+      alreadyReturnedQuantity: 0,
+      returningQuantity: counts.restock,
+    })
+    return [
+      { line, quantity: counts.restock, refundMinor: restockRefund, disposition: 'restock' },
+      { line, quantity: counts.damaged, refundMinor: refundMinor - restockRefund, disposition: 'damaged' },
+    ]
   })
 }
 
@@ -87,9 +145,10 @@ interface ReplayScope {
   user: DemoUser
   saleId: string
   requestHash: string
+  legacyHash: string | undefined
 }
 
-async function findReturnByKey(database: RetailDatabase, scope: ReplayScope, key: string) {
+async function lookupReturnByKey(database: RetailDatabase, key: string) {
   const result = await database.query<{
     id: string
     requestHash: string
@@ -102,13 +161,26 @@ async function findReturnByKey(database: RetailDatabase, scope: ReplayScope, key
      FROM returns WHERE idempotency_key = $1`,
     [key],
   )
-  const duplicate = result.rows[0]
+  return result.rows[0]
+}
+
+async function findReturnByKey(database: RetailDatabase, scope: ReplayScope, key: string) {
+  const duplicate = await lookupReturnByKey(database, key)
   if (!duplicate) return undefined
 
   // A key replays only for the store, operator and sale that created it, and only for the same payload.
-  const sameOwner = duplicate.storeId === scope.user.storeId && duplicate.supervisorId === scope.user.id
-  if (!sameOwner || duplicate.saleId !== scope.saleId || duplicate.requestHash !== scope.requestHash) {
-    throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'That key was already used for a different return')
+  const ownerMismatch = replayOwnerMismatch(scope.user, duplicate.storeId, duplicate.supervisorId)
+  const samePayload = duplicate.requestHash === scope.requestHash || duplicate.requestHash === scope.legacyHash
+  const saleMismatch = duplicate.saleId !== scope.saleId
+  if (ownerMismatch || saleMismatch || !samePayload) {
+    throw new ReplayRefusedError({
+      user: scope.user,
+      key,
+      entityType: 'return',
+      entityId: duplicate.id,
+      reasonCode: ownerMismatch ?? (saleMismatch ? 'SALE_MISMATCH' : 'PAYLOAD_MISMATCH'),
+      publicError: new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'That key was already used for a different return'),
+    })
   }
   return duplicate
 }
@@ -117,14 +189,15 @@ async function persistReturnLines(
   database: RetailDatabase,
   user: DemoUser,
   returnId: string,
-  items: Array<{ line: SaleLineRow; quantity: number; refundMinor: number }>,
+  items: RefundItem[],
 ): Promise<void> {
   for (const item of items) {
     await database.query(
-      `INSERT INTO return_lines (id, return_id, sale_line_id, product_id, quantity, refund_minor)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [randomUUID(), returnId, item.line.id, item.line.productId, item.quantity, item.refundMinor],
+      `INSERT INTO return_lines (id, return_id, sale_line_id, product_id, quantity, refund_minor, disposition)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [randomUUID(), returnId, item.line.id, item.line.productId, item.quantity, item.refundMinor, item.disposition],
     )
+    if (item.disposition === 'damaged') continue
     await database.query('UPDATE products SET stock_quantity = stock_quantity + $1 WHERE id = $2 AND store_id = $3', [
       item.quantity,
       item.line.productId,
